@@ -32,6 +32,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Personal sideload builds: sign with the local debug key so the APK installs
+            // without extra signing setup. Replace with a real keystore before publishing.
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
