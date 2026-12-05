@@ -1,4 +1,4 @@
-package dev.jvr0x.lgtvremote
+package com.javierbits.lgtvremote
 
 import android.app.Application
 import android.content.Context

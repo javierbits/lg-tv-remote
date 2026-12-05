@@ -1,4 +1,4 @@
-package dev.jvr0x.lgtvremote.ui
+package com.javierbits.lgtvremote.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,9 +37,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.jvr0x.lgtvremote.BuildConfig
-import dev.jvr0x.lgtvremote.LinkState
-import dev.jvr0x.lgtvremote.RemoteState
+import com.javierbits.lgtvremote.BuildConfig
+import com.javierbits.lgtvremote.LinkState
+import com.javierbits.lgtvremote.RemoteState
 
 @Composable
 fun LinkPanel(

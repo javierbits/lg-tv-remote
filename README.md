@@ -1,12 +1,28 @@
 # LG Remote
 
+<p>
+  <a href="https://x.com/javierbits">
+    <img alt="Follow @javierbits on X" src="https://img.shields.io/badge/Follow_%40javierbits-000000?style=for-the-badge&logo=x&logoColor=white">
+  </a>
+  <a href="https://github.com/javierbits/lg-tv-remote/releases/latest">
+    <img alt="Latest release" src="https://img.shields.io/github/v/release/javierbits/lg-tv-remote?style=for-the-badge">
+  </a>
+</p>
+
 Android remote control for LG webOS TVs. Kotlin + Jetpack Compose, protocol implemented
 directly (no third-party TV library). Controls the TV over your local network.
+Package: `com.javierbits.lgtvremote`.
+
+## Demo
+
+![LG Remote demo](assets/demo.gif)
+
+[Watch the demo as MP4](assets/demo.mp4)
 
 ## Features
 
 - **D-pad** — up/down/left/right, OK, BACK, HOME, volume up/down
-- **Numbers** — 0–9, channel up/down
+- **Input** — numpad (0–9, channel up/down) or the phone keyboard for typing into TV fields
 - **Touchpad** — drag moves the pointer, tap clicks, two-finger drag scrolls
 - **Power** — turns the TV off; when the TV is asleep it wakes it with `system/turnOn`
   and falls back to wake-on-LAN (MAC is read from the TV once paired)

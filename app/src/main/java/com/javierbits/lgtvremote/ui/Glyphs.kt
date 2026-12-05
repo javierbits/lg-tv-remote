@@ -1,9 +1,10 @@
-package dev.jvr0x.lgtvremote.ui
+package com.javierbits.lgtvremote.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -75,5 +76,33 @@ fun PowerGlyph(color: Color, modifier: Modifier = Modifier) {
             strokeWidth = 2.dp.toPx(),
             cap = StrokeCap.Round,
         )
+    }
+}
+
+@Composable
+fun KeyboardGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(20.dp)) {
+        val stroke = 1.4.dp.toPx()
+        val top = size.height * 0.3f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(0f, top),
+            size = Size(size.width, size.height * 0.42f),
+            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            style = Stroke(stroke),
+        )
+        val dot = 0.85.dp.toPx()
+        for (row in 0..1) {
+            for (col in 0..3) {
+                drawCircle(
+                    color = color,
+                    radius = dot,
+                    center = Offset(
+                        size.width * (0.17f + col * 0.22f),
+                        top + size.height * (0.14f + row * 0.13f),
+                    ),
+                )
+            }
+        }
     }
 }

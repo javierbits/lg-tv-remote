@@ -1,5 +1,6 @@
-package dev.jvr0x.lgtvremote
+package com.javierbits.lgtvremote
 
+import com.javierbits.lgtvremote.ui.RemoteActions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,7 +72,7 @@ class LgTvRemote(
     private val wssPort: Int = 3001,
     private var preferWss: Boolean = true,
     private val multicastLock: () -> AutoCloseable? = { null },
-) {
+) : RemoteActions {
 
     private val trustAllCertificates = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
@@ -129,7 +130,7 @@ class LgTvRemote(
 
     // ---------------------------------------------------------------- linking
 
-    fun pair(address: String) {
+    override fun pair(address: String) {
         val ip = normalizeHost(address)
         logLine("pair $address -> $ip")
         if (ip.isEmpty()) {
@@ -155,7 +156,7 @@ class LgTvRemote(
         }
     }
 
-    fun reconnect() {
+    override fun reconnect() {
         val ip = store.ip
         val key = store.key
         if (ip == null) {
@@ -185,7 +186,7 @@ class LgTvRemote(
     }
 
     /** The TV showed a PIN; the user typed it. */
-    fun submitPin(pin: String) {
+    override fun submitPin(pin: String) {
         val code = pin.filter { it.isDigit() }
         if (code.isEmpty()) return
         logLine("setPin ${code.length} digits")
@@ -220,13 +221,13 @@ class LgTvRemote(
         }
     }
 
-    fun cancelPairing() {
+    override fun cancelPairing() {
         connectJob?.cancel()
         closeSockets()
         _state.update { it.copy(link = LinkState.Unlinked, message = null) }
     }
 
-    fun forget() {
+    override fun forget() {
         connectJob?.cancel()
         closeSockets()
         store.clear()
@@ -608,16 +609,40 @@ class LgTvRemote(
 
     // ------------------------------------------------------------- controls
 
-    fun press(name: String) = sendPointer("type:button\nname:$name\n\n")
+    override fun press(name: String) = sendPointer("type:button\nname:$name\n\n")
 
-    fun movePointer(dx: Int, dy: Int) {
+    override fun movePointer(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
         sendPointer("type:move\ndx:$dx\ndy:$dy\ndown:0\n\n")
     }
 
-    fun click() = sendPointer("type:click\n\n")
+    override fun click() = sendPointer("type:click\n\n")
 
-    fun scroll(steps: Int) {
+    override fun insertText(text: String) {
+        if (text.isEmpty() || _state.value.link != LinkState.Linked) return
+        runCatching {
+            command(
+                "ssap://com.webos.service.ime/insertText",
+                JSONObject().put("text", text).put("replace", false),
+            )
+        }.onFailure { logLine("insertText failed: ${it.message}") }
+    }
+
+    override fun deleteCharacters(count: Int) {
+        if (count <= 0 || _state.value.link != LinkState.Linked) return
+        repeat(count.coerceAtMost(80)) {
+            runCatching { command("ssap://com.webos.service.ime/deleteCharacters") }
+                .onFailure { logLine("delete failed: ${it.message}") }
+        }
+    }
+
+    override fun sendEnterKey() {
+        if (_state.value.link != LinkState.Linked) return
+        runCatching { command("ssap://com.webos.service.ime/sendEnterKey") }
+            .onFailure { logLine("enter failed: ${it.message}") }
+    }
+
+    override fun scroll(steps: Int) {
         if (steps == 0) return
         sendPointer("type:scroll\ndx:0\ndy:$steps\n\n")
     }
@@ -639,7 +664,7 @@ class LgTvRemote(
         }
     }
 
-    fun togglePower() {
+    override fun togglePower() {
         scope.launch {
             if (_state.value.busy) return@launch
             _state.update { it.copy(busy = true, message = null) }
@@ -727,7 +752,7 @@ class LgTvRemote(
 
     // ------------------------------------------------------------ discovery
 
-    fun discover() {
+    override fun discover() {
         if (_state.value.scanning) return
         scope.launch {
             _state.update { it.copy(scanning = true, discovered = emptyList()) }

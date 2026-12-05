@@ -1,4 +1,4 @@
-package dev.jvr0x.lgtvremote
+package com.javierbits.lgtvremote
 
 import android.graphics.Color
 import android.os.Bundle
@@ -7,8 +7,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import dev.jvr0x.lgtvremote.ui.LgRemoteTheme
-import dev.jvr0x.lgtvremote.ui.RemoteApp
+import com.javierbits.lgtvremote.ui.LgRemoteTheme
+import com.javierbits.lgtvremote.ui.RemoteApp
 
 class MainActivity : ComponentActivity() {
 

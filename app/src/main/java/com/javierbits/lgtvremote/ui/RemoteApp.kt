@@ -1,4 +1,4 @@
-package dev.jvr0x.lgtvremote.ui
+package com.javierbits.lgtvremote.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -12,19 +12,43 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.jvr0x.lgtvremote.LinkState
-import dev.jvr0x.lgtvremote.RemoteViewModel
+import com.javierbits.lgtvremote.LinkState
+import com.javierbits.lgtvremote.RemoteState
+import com.javierbits.lgtvremote.RemoteViewModel
+
+/** Remote commands the UI can trigger; implemented by the TV client and by tests. */
+interface RemoteActions {
+    fun togglePower()
+    fun discover()
+    fun pair(address: String)
+    fun forget()
+    fun reconnect()
+    fun press(name: String)
+    fun movePointer(dx: Int, dy: Int)
+    fun click()
+    fun scroll(steps: Int)
+    fun insertText(text: String)
+    fun deleteCharacters(count: Int)
+    fun sendEnterKey()
+    fun submitPin(pin: String)
+    fun cancelPairing()
+}
 
 @Composable
 fun RemoteApp(vm: RemoteViewModel) {
     val state by vm.state.collectAsState()
+    RemoteScreen(state = state, actions = vm.service)
+}
+
+@Composable
+fun RemoteScreen(state: RemoteState, actions: RemoteActions) {
     var tab by remember { mutableStateOf(0) }
     var showLink by remember { mutableStateOf(false) }
     var manualIp by remember { mutableStateOf("") }
@@ -47,7 +71,7 @@ fun RemoteApp(vm: RemoteViewModel) {
             Spacer(Modifier.height(14.dp))
             Header(
                 state = state,
-                onPower = vm.service::togglePower,
+                onPower = actions::togglePower,
                 onLink = { showLink = true },
             )
             Spacer(Modifier.height(16.dp))
@@ -57,10 +81,10 @@ fun RemoteApp(vm: RemoteViewModel) {
                     state = state,
                     manualIp = manualIp,
                     onManualIpChange = { manualIp = it },
-                    onDiscover = vm.service::discover,
-                    onPair = vm.service::pair,
-                    onForget = vm.service::forget,
-                    onReconnect = vm.service::reconnect,
+                    onDiscover = actions::discover,
+                    onPair = actions::pair,
+                    onForget = actions::forget,
+                    onReconnect = actions::reconnect,
                     onClose = { showLink = false },
                 )
                 Spacer(Modifier.height(16.dp))
@@ -73,12 +97,17 @@ fun RemoteApp(vm: RemoteViewModel) {
                         .weight(1f)
                 ) {
                     when (tab) {
-                        0 -> DpadPanel(onButton = vm.service::press)
-                        1 -> NumpadPanel(onButton = vm.service::press)
+                        0 -> DpadPanel(onButton = actions::press)
+                        1 -> InputPanel(
+                            onButton = actions::press,
+                            onInsertText = actions::insertText,
+                            onDelete = actions::deleteCharacters,
+                            onEnter = actions::sendEnterKey,
+                        )
                         else -> TouchPanel(
-                            onMove = vm.service::movePointer,
-                            onClick = vm.service::click,
-                            onScroll = vm.service::scroll,
+                            onMove = actions::movePointer,
+                            onClick = actions::click,
+                            onScroll = actions::scroll,
                         )
                     }
                 }
@@ -86,7 +115,7 @@ fun RemoteApp(vm: RemoteViewModel) {
                     LinkBanner(
                         state = state,
                         onLink = { showLink = true },
-                        onRetry = vm.service::reconnect,
+                        onRetry = actions::reconnect,
                     )
                 }
                 Spacer(Modifier.height(16.dp))
@@ -95,11 +124,12 @@ fun RemoteApp(vm: RemoteViewModel) {
 
         when (state.link) {
             LinkState.AwaitingPin -> PinDialog(
-                message = state.message,
-                onSubmit = vm.service::submitPin,
-                onCancel = vm.service::cancelPairing,
+                // The prompt text is already part of the dialog; only show real errors.
+                message = state.message?.takeIf { it != "Enter the PIN shown on the TV" },
+                onSubmit = actions::submitPin,
+                onCancel = actions::cancelPairing,
             )
-            LinkState.AwaitingApproval -> PairingDialog(onCancel = vm.service::cancelPairing)
+            LinkState.AwaitingApproval -> PairingDialog(onCancel = actions::cancelPairing)
             else -> Unit
         }
     }

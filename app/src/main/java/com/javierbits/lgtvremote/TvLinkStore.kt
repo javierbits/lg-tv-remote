@@ -1,4 +1,4 @@
-package dev.jvr0x.lgtvremote
+package com.javierbits.lgtvremote
 
 /**
  * Persisted link with a TV. Implemented by [TvStore] on device, in memory in tests.

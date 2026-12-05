@@ -1,4 +1,4 @@
-package dev.jvr0x.lgtvremote.ui
+package com.javierbits.lgtvremote.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme

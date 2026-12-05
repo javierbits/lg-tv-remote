@@ -1,4 +1,4 @@
-package dev.jvr0x.lgtvremote
+package com.javierbits.lgtvremote
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay

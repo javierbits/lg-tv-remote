@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "dev.jvr0x.lgtvremote"
+    namespace = "com.javierbits.lgtvremote"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.jvr0x.lgtvremote"
+        applicationId = "com.javierbits.lgtvremote"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 8
+        versionName = "1.0.7"
     }
 
     buildFeatures {
@@ -28,6 +28,13 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.maxHeapSize = "2048m" }
+        }
     }
 
     buildTypes {
@@ -61,4 +68,9 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.18")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test.ext:junit:1.2.1")
+    testImplementation("androidx.test.espresso:espresso-core:3.6.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
