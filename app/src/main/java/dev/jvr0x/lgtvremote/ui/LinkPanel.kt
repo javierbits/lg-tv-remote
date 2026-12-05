@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.jvr0x.lgtvremote.BuildConfig
 import dev.jvr0x.lgtvremote.LinkState
 import dev.jvr0x.lgtvremote.RemoteState
 
@@ -159,7 +160,7 @@ fun LinkPanel(
             Text("PAIR WITH THIS ADDRESS", fontSize = 12.sp, letterSpacing = 1.sp)
         }
 
-        if (state.ip != null) {
+        if (state.paired && state.ip != null) {
             Spacer(Modifier.height(26.dp))
             SectionTitle("SAVED TV")
             Spacer(Modifier.height(10.dp))
@@ -211,6 +212,12 @@ fun LinkPanel(
             text = "Tip: the TV address is shown in the TV's network settings.",
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
             fontSize = 11.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "LG Remote v${BuildConfig.VERSION_NAME}",
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            fontSize = 10.sp,
         )
         Spacer(Modifier.height(24.dp))
     }

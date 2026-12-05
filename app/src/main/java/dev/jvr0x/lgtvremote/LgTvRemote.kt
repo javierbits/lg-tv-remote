@@ -44,6 +44,7 @@ data class RemoteState(
     val scanning: Boolean = false,
     val discovered: List<String> = emptyList(),
     val busy: Boolean = false,
+    val paired: Boolean = false,
 )
 
 class LgTvException(message: String) : Exception(message)
@@ -89,6 +90,7 @@ class LgTvRemote(
             link = if (store.ip != null && store.key != null) LinkState.Connecting else LinkState.Unlinked,
             ip = store.ip,
             tvName = store.name,
+            paired = store.key != null,
         )
     )
     val state: StateFlow<RemoteState> = _state.asStateFlow()
@@ -125,7 +127,7 @@ class LgTvRemote(
                 _state.update { it.copy(link = LinkState.Error, message = "The TV did not answer in time") }
             } catch (e: CancellationException) {
                 closeSockets()
-                _state.update { it.copy(link = LinkState.Unlinked, message = null) }
+                _state.update { it.copy(link = LinkState.Unlinked, message = null, paired = store.key != null) }
                 throw e
             } catch (e: Exception) {
                 closeSockets()
@@ -137,8 +139,13 @@ class LgTvRemote(
     fun reconnect() {
         val ip = store.ip
         val key = store.key
-        if (ip == null || key == null) {
+        if (ip == null) {
             _state.update { it.copy(link = LinkState.Unlinked) }
+            return
+        }
+        if (key == null) {
+            // Never finished pairing on this phone; run the PIN flow again.
+            pair(ip)
             return
         }
         connectJob?.cancel()
@@ -201,7 +208,7 @@ class LgTvRemote(
         connectJob?.cancel()
         closeSockets()
         store.clear()
-        _state.value = RemoteState(link = LinkState.Unlinked)
+        _state.value = RemoteState(link = LinkState.Unlinked, paired = false)
     }
 
     fun shutdown() {
@@ -261,6 +268,7 @@ class LgTvRemote(
                 tvName = model ?: store.name,
                 message = null,
                 powerOn = powerOn,
+                paired = true,
             )
         }
     }
@@ -269,14 +277,15 @@ class LgTvRemote(
         val wss = "wss://$ip:$wssPort"
         val plain = "ws://$ip:$wsPort"
         val candidates = if (preferWss) listOf(wss, plain) else listOf(plain, wss)
-        var failure: Exception? = null
+        val failures = mutableListOf<String>()
         for (url in candidates) {
+            val label = url.substringBefore("://")
             val socket = try {
                 openSocket(url)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                failure = e
+                failures += "$label: ${e.message ?: e::class.simpleName}"
                 continue
             }
             try {
@@ -288,10 +297,12 @@ class LgTvRemote(
             } catch (e: Exception) {
                 socket.cancel()
                 if (mainSocket === socket) mainSocket = null
-                throw e
+                throw LgTvException("$label: ${e.message ?: e::class.simpleName}")
             }
         }
-        throw failure ?: LgTvException("Could not reach the TV")
+        throw LgTvException(
+            if (failures.isEmpty()) "Could not reach the TV" else failures.joinToString(" | ")
+        )
     }
 
     private suspend fun openSocket(url: String): WebSocket {
