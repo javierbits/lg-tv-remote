@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import dev.jvr0x.lgtvremote.BuildConfig
 import dev.jvr0x.lgtvremote.LinkState
 import dev.jvr0x.lgtvremote.RemoteState
 
@@ -121,7 +122,7 @@ fun Header(state: RemoteState, onPower: () -> Unit, onLink: () -> Unit) {
                 StatusDot(state)
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    text = statusLabel(state),
+                    text = statusLabel(state) + " · v" + BuildConfig.VERSION_NAME,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
                 )

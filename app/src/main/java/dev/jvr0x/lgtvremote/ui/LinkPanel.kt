@@ -73,7 +73,7 @@ fun LinkPanel(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "The phone and the TV must be on the same network. When you pair, the TV shows a prompt to accept with its own remote.",
+            text = "The phone and the TV must be on the same network. When you pair, the TV shows a PIN — type it into the app.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
         )
