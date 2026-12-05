@@ -14,6 +14,11 @@ directly (no third-party TV library). Controls the TV over your local network.
   entry, pairing with the PIN the TV displays (typed on the phone, no TV remote
   needed), client key stored on the phone, automatic reconnect, forget TV
 
+## Install
+
+Download the signed APK from [Releases](https://github.com/javierbits/lg-tv-remote/releases)
+and install it with `adb install -r lg-remote-*.apk` (or sideload it on the phone).
+
 ## Requirements
 
 - LG TV running webOS (2016 or newer is a safe bet), on the same network as the phone
