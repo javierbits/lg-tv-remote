@@ -4,6 +4,9 @@
   <a href="https://x.com/javierbits">
     <img alt="Follow @javierbits on X" src="https://img.shields.io/badge/Follow_%40javierbits-000000?style=for-the-badge&logo=x&logoColor=white">
   </a>
+  <a href="https://ko-fi.com/javierbits">
+    <img alt="Support me on Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support_me-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white">
+  </a>
   <a href="https://github.com/javierbits/lg-tv-remote/releases/latest">
     <img alt="Latest release" src="https://img.shields.io/github/v/release/javierbits/lg-tv-remote?style=for-the-badge">
   </a>
