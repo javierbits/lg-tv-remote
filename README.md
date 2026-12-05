@@ -42,7 +42,8 @@ export ANDROID_HOME=/path/to/android-sdk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Release builds are unsigned; configure a signing config before shipping.
+Release builds are signed with the local debug key so they install as-is. Swap
+`signingConfig` in `app/build.gradle.kts` for a real keystore before publishing.
 
 ### arm64 Linux hosts
 
