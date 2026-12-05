@@ -99,8 +99,13 @@ fun DpadPanel(onButton: (String) -> Unit) {
                 )
             }
         }
-        Spacer(Modifier.height(24.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Spacer(Modifier.height(22.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PillAction("VOL−") { onButton("VOLUMEDOWN") }
+            PillAction("VOL+") { onButton("VOLUMEUP") }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PillAction("BACK") { onButton("BACK") }
             PillAction("HOME") { onButton("HOME") }
         }

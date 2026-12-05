@@ -5,7 +5,7 @@ directly (no third-party TV library). Controls the TV over your local network.
 
 ## Features
 
-- **D-pad** — up/down/left/right, OK, BACK, HOME
+- **D-pad** — up/down/left/right, OK, BACK, HOME, volume up/down
 - **Numbers** — 0–9, channel up/down
 - **Touchpad** — drag moves the pointer, tap clicks, two-finger drag scrolls
 - **Power** — turns the TV off; when the TV is asleep it wakes it with `system/turnOn`
