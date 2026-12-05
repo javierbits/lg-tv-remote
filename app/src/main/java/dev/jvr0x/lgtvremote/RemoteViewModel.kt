@@ -19,6 +19,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     val state: StateFlow<RemoteState> = service.state
 
+    init {
+        service.note("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
+    }
+
     override fun onCleared() {
         service.shutdown()
     }

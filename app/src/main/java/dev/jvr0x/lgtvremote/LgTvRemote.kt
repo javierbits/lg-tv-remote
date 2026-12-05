@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.cancellation.CancellationException
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -22,10 +23,14 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramPacket
+import java.net.Proxy
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.URI
 import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -45,6 +50,7 @@ data class RemoteState(
     val discovered: List<String> = emptyList(),
     val busy: Boolean = false,
     val paired: Boolean = false,
+    val log: List<String> = emptyList(),
 )
 
 class LgTvException(message: String) : Exception(message)
@@ -81,7 +87,11 @@ class LgTvRemote(
     private val http = OkHttpClient.Builder()
         .sslSocketFactory(tlsContext.socketFactory, trustAllCertificates)
         .hostnameVerifier { _, _ -> true }
-        .connectTimeout(5, TimeUnit.SECONDS)
+        // LAN only: never route the TV through a Wi-Fi proxy/VPN proxy.
+        .proxy(Proxy.NO_PROXY)
+        // webOS TVs ship an embedded TLS stack; accept its older ciphers too.
+        .connectionSpecs(listOf(ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
@@ -109,10 +119,19 @@ class LgTvRemote(
         if (store.ip != null && store.key != null) reconnect()
     }
 
+    fun note(text: String) = logLine(text)
+
+    private fun logLine(text: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val line = "$stamp $text".take(220)
+        _state.update { it.copy(log = (it.log + line).takeLast(40)) }
+    }
+
     // ---------------------------------------------------------------- linking
 
     fun pair(address: String) {
         val ip = normalizeHost(address)
+        logLine("pair $address -> $ip")
         if (ip.isEmpty()) {
             _state.update { it.copy(link = LinkState.Error, message = "Enter the TV address") }
             return
@@ -169,6 +188,7 @@ class LgTvRemote(
     fun submitPin(pin: String) {
         val code = pin.filter { it.isDigit() }
         if (code.isEmpty()) return
+        logLine("setPin ${code.length} digits")
         _state.update { it.copy(link = LinkState.Connecting, message = "Checking the PIN…") }
         scope.launch {
             try {
@@ -177,6 +197,7 @@ class LgTvRemote(
                     JSONObject().put("pin", code),
                     timeoutMs = 10_000,
                 )
+                logLine("setPin answer: ${response.optString("type")} ${response.optString("error")}")
                 if (response.optString("type") == "error" && _state.value.link != LinkState.Linked) {
                     _state.update {
                         it.copy(
@@ -185,7 +206,8 @@ class LgTvRemote(
                         )
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                logLine("setPin failed: ${e::class.simpleName}: ${e.message}")
                 if (_state.value.link != LinkState.Linked) {
                     _state.update {
                         it.copy(
@@ -251,7 +273,9 @@ class LgTvRemote(
             )
         }
 
+        logLine(if (key == null) "pairing (no key)" else "reconnect with stored key")
         val (socket, clientKey) = connectAndRegister(ip, key, timeoutMs)
+        logLine("registered, key stored")
 
         store.save(ip, clientKey)
         openPointer()
@@ -280,14 +304,17 @@ class LgTvRemote(
         val failures = mutableListOf<String>()
         for (url in candidates) {
             val label = url.substringBefore("://")
+            logLine("connecting $url")
             val socket = try {
                 openSocket(url)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                logLine("$label failed: ${e::class.simpleName}: ${e.message}")
                 failures += "$label: ${e.message ?: e::class.simpleName}"
                 continue
             }
+            logLine("websocket open ($label)")
             try {
                 val clientKey = register(socket, key, timeoutMs)
                 preferWss = url.startsWith("wss://")
@@ -319,6 +346,7 @@ class LgTvRemote(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    logLine("ws failure: ${t::class.simpleName}: ${t.message}")
                     val reason = t.message ?: "Connection failed"
                     if (!opened.isCompleted) {
                         opened.completeExceptionally(LgTvException(reason))
@@ -361,9 +389,11 @@ class LgTvRemote(
     private suspend fun register(socket: WebSocket, key: String?, timeoutMs: Long): String {
         var signed = signedManifest
         var retried = false
+        var busyRetries = 0
         while (true) {
             val signal = CompletableDeferred<String>()
             pairingSignal = signal
+            logLine(if (signed) "register signed manifest" else "register unsigned manifest")
             if (!socket.send(registrationMessage(key, signed))) {
                 throw LgTvException("Not connected to the TV")
             }
@@ -375,9 +405,17 @@ class LgTvRemote(
             } catch (e: TimeoutCancellationException) {
                 throw LgTvException("Timed out waiting for the TV — enter the PIN on the phone or accept the prompt")
             } catch (e: LgTvException) {
+                val reason = e.message ?: ""
                 if (!retried && signed) {
                     retried = true
                     signed = false
+                    continue
+                }
+                // Another pairing dialog from a previous attempt can still be open on the TV.
+                if (reason.contains("already in progress", ignoreCase = true) && busyRetries < 4) {
+                    busyRetries++
+                    logLine("TV busy pairing, retry $busyRetries")
+                    kotlinx.coroutines.delay(1_500)
                     continue
                 }
                 if (signed) signedManifest = true
@@ -425,6 +463,7 @@ class LgTvRemote(
         }
         when (json.optString("type")) {
             "registered" -> {
+                logLine("registered message")
                 val newKey = json.optJSONObject("payload")?.optString("client-key").orEmpty()
                 if (newKey.isNotEmpty()) store.key = newKey
                 pairingSignal?.let { if (!it.isCompleted) it.complete(newKey) }
@@ -432,17 +471,23 @@ class LgTvRemote(
 
             "response" -> {
                 when (json.optJSONObject("payload")?.optString("pairingType")) {
-                    "PIN" -> _state.update {
-                        it.copy(
-                            link = LinkState.AwaitingPin,
-                            message = "Enter the PIN shown on the TV",
-                        )
+                    "PIN" -> {
+                        logLine("TV asks for a PIN")
+                        _state.update {
+                            it.copy(
+                                link = LinkState.AwaitingPin,
+                                message = "Enter the PIN shown on the TV",
+                            )
+                        }
                     }
-                    "PROMPT" -> _state.update {
-                        it.copy(
-                            link = LinkState.AwaitingApproval,
-                            message = "Accept the pairing request on your TV",
-                        )
+                    "PROMPT" -> {
+                        logLine("TV asks for PROMPT acceptance")
+                        _state.update {
+                            it.copy(
+                                link = LinkState.AwaitingApproval,
+                                message = "Accept the pairing request on your TV",
+                            )
+                        }
                     }
                 }
                 val id = json.optLong("id", -1L)
@@ -451,6 +496,7 @@ class LgTvRemote(
 
             "error" -> {
                 val error = json.optString("error", "The TV returned an error")
+                logLine("TV error: $error")
                 val id = json.opt("id")
                 if (id !is Number) {
                     pairingSignal?.let { if (!it.isCompleted) it.completeExceptionally(LgTvException(error)) }
@@ -463,6 +509,7 @@ class LgTvRemote(
 
     private suspend fun openPointer() {
         val response = request("ssap://com.webos.service.networkinput/getPointerInputSocket")
+        logLine("pointer socket requested")
         val path = response.optJSONObject("payload")?.optString("socketPath").orEmpty()
         if (path.isEmpty()) throw LgTvException("The TV did not expose a pointer socket")
 
@@ -478,6 +525,7 @@ class LgTvRemote(
                 }
             },
         ).also { pointerSocket = it }
+        logLine("pointer socket ready")
     }
 
     private suspend fun request(
