@@ -16,20 +16,31 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -70,7 +81,7 @@ fun RemoteKey(
 fun StatusDot(state: RemoteState) {
     val color = when (state.link) {
         LinkState.Linked -> StatusGreen
-        LinkState.Connecting, LinkState.AwaitingApproval -> StatusAmber
+        LinkState.Connecting, LinkState.AwaitingPin, LinkState.AwaitingApproval -> StatusAmber
         LinkState.Error -> MaterialTheme.colorScheme.error
         LinkState.Idle, LinkState.Unlinked -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -84,6 +95,7 @@ fun StatusDot(state: RemoteState) {
 
 fun statusLabel(state: RemoteState): String = when (state.link) {
     LinkState.Linked -> "Connected"
+    LinkState.AwaitingPin -> "Enter the PIN shown on the TV"
     LinkState.AwaitingApproval -> "Waiting for approval on TV"
     LinkState.Connecting -> "Connecting…"
     LinkState.Error -> state.message ?: "Connection lost"
@@ -271,6 +283,79 @@ fun PairingDialog(onCancel: () -> Unit) {
                         letterSpacing = 1.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PinDialog(message: String?, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
+    var pin by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+
+    Dialog(onDismissRequest = onCancel) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                modifier = Modifier.padding(26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "Enter the TV PIN",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Your TV is showing a PIN. Type it here to link this phone — no TV remote needed.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(18.dp))
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { value -> pin = value.filter { it.isDigit() }.take(8) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focus),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    textStyle = MaterialTheme.typography.headlineSmall,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    placeholder = { Text("PIN", fontSize = 16.sp) },
+                )
+                message?.let { text ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = text,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(onClick = onCancel) {
+                        Text(
+                            text = "CANCEL",
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(
+                        onClick = { onSubmit(pin) },
+                        enabled = pin.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("PAIR", fontSize = 12.sp, letterSpacing = 1.sp)
+                    }
                 }
             }
         }

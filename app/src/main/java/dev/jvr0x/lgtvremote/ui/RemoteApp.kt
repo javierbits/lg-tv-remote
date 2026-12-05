@@ -93,8 +93,14 @@ fun RemoteApp(vm: RemoteViewModel) {
             }
         }
 
-        if (state.link == LinkState.AwaitingApproval) {
-            PairingDialog(onCancel = vm.service::cancelPairing)
+        when (state.link) {
+            LinkState.AwaitingPin -> PinDialog(
+                message = state.message,
+                onSubmit = vm.service::submitPin,
+                onCancel = vm.service::cancelPairing,
+            )
+            LinkState.AwaitingApproval -> PairingDialog(onCancel = vm.service::cancelPairing)
+            else -> Unit
         }
     }
 }

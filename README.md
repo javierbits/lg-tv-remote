@@ -11,8 +11,8 @@ directly (no third-party TV library). Controls the TV over your local network.
 - **Power** — turns the TV off; when the TV is asleep it wakes it with `system/turnOn`
   and falls back to wake-on-LAN (MAC is read from the TV once paired)
 - **Link** — SSDP discovery (`urn:lge-com:service:webos-second-screen:1`), manual IP
-  entry, pairing prompt accepted on the TV, client key stored on the phone,
-  automatic reconnect on launch, forget TV
+  entry, pairing with the PIN the TV displays (typed on the phone, no TV remote
+  needed), client key stored on the phone, automatic reconnect, forget TV
 
 ## Requirements
 
@@ -26,7 +26,7 @@ directly (no third-party TV library). Controls the TV over your local network.
 1. Open the app and tap **LINK**.
 2. Pick the TV found on the network, or type its IP address
    (*Settings → Network → Wired/Wireless connection → IP* on the TV).
-3. The TV shows a prompt. Accept it with the TV's own remote.
+3. The TV displays a PIN. Type it into the app.
 4. The phone stores the client key and reconnects automatically from then on.
 
 The TV lists the app as **LG Remote App** (the signed manifest LG accepts).
@@ -64,22 +64,36 @@ Static aarch64 builds are published in `lzhiyong/android-sdk-tools` releases
 ```
 
 `LgTvRemoteTest` runs the client against a mock TV (MockWebServer) and asserts the
-pairing handshake, client-key persistence, model/MAC discovery, the raw pointer-socket
-frames (`button`, `click`, `move`, `scroll`) and the `system/turnOff` request.
+blacklisted-manifest retry with the unsigned manifest, the PIN flow
+(`ssap://pairing/setPin`), client-key persistence, model/MAC discovery, the raw
+pointer-socket frames (`button`, `click`, `move`, `scroll`) and `system/turnOff`.
 
 ## Protocol
 
-- Transport: `ws://<tv>:3000` (webOS "second screen"). Pairing registers a signed
-  manifest (`app/src/main/assets/lg_manifest.json`, the same one LG's test app uses)
-  with `pairingType: PROMPT`; the TV answers `registered` with a client key.
+The implementation follows current firmware and LG's own reference clients
+(ConnectSDK, aiowebostv):
+
+- Transport: `wss://<tv>:3001` first (self-signed certificate accepted), falling back
+  to `ws://<tv>:3000` on older webOS. The working scheme is remembered.
+- Pairing uses `pairingType: "PIN"`. The register manifest
+  (`app/src/main/assets/lg_manifest.json`) is sent signed first; newer firmware
+  rejects the legacy certificate with `403 Pairing rejected: blacklisted certificate
+  detected`, so the app retries with the unsigned manifest (permissions merged).
+- The TV shows a PIN. The app sends `ssap://pairing/setPin` `{"pin": "<pin>"}`, and the
+  TV answers `registered` with a client key that is stored on the phone.
+  `pairingType: "PROMPT"` is still handled for older firmware that asks for
+  confirmation on the TV.
 - Commands are `ssap://…` requests. Buttons, pointer moves and scroll use the
   raw-text socket from `ssap://com.webos.service.networkinput/getPointerInputSocket`
   (`type:button\nname:ENTER\n\n`, `type:move\ndx:…\ndy:…\n\n`, `type:click\n\n`,
   `type:scroll\ndx:0\ndy:…\n\n`).
+- Power-on wakes the panel with a wake-on-LAN magic packet (`system/turnOn` is a no-op
+  on current firmware); power-off uses `system/turnOff`.
 - Discovery is SSDP multicast on `239.255.255.250:1900` with the LG second-screen
   service type. TV replies are filtered for `webOS`/`LGE`.
 
-Reference implementations: [aiopylgtv](https://github.com/chros73/aiopylgtv).
+References: [aiowebostv](https://github.com/home-assistant-libs/aiowebostv),
+[Connect SDK](https://github.com/ConnectSDK/Connect-SDK-Android-Core).
 
 ## Layout
 

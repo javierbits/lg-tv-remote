@@ -7,30 +7,33 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.cancellation.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.SocketTimeoutException
 import java.net.URI
+import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.roundToInt
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
-enum class LinkState { Unlinked, Connecting, AwaitingApproval, Linked, Idle, Error }
+enum class LinkState { Unlinked, Connecting, AwaitingPin, AwaitingApproval, Linked, Idle, Error }
 
 data class RemoteState(
     val link: LinkState = LinkState.Unlinked,
@@ -46,22 +49,37 @@ data class RemoteState(
 class LgTvException(message: String) : Exception(message)
 
 /**
- * Minimal LG webOS "second screen" client.
+ * LG webOS "second screen" client.
  *
- * Pairing: open ws://<tv>:3000, send a signed `register` manifest, the TV shows a prompt and
- * answers `registered` with a client key that is reused for every later connection.
- * Buttons, pointer and scroll go over the raw-text pointer socket returned by
- * `ssap://com.webos.service.networkinput/getPointerInputSocket`.
+ * Newer firmware only accepts TLS (wss://<tv>:3001) and rejects the legacy signed manifest
+ * ("403 Pairing rejected: blacklisted certificate detected"), so both are handled with the
+ * same fallbacks LG's own ConnectSDK/aiowebostv use. Pairing uses PIN mode: the TV shows a
+ * PIN, the user types it into the phone, and it is sent as `ssap://pairing/setPin`.
+ * Buttons, pointer and scroll go over the raw-text pointer socket.
  */
 class LgTvRemote(
     private val store: TvLinkStore,
     private val manifestJson: String,
-    private val port: Int = 3000,
+    private val wsPort: Int = 3000,
+    private val wssPort: Int = 3001,
+    private var preferWss: Boolean = true,
     private val multicastLock: () -> AutoCloseable? = { null },
 ) {
 
+    private val trustAllCertificates = object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    private val tlsContext = SSLContext.getInstance("TLS").apply {
+        init(null, arrayOf<TrustManager>(trustAllCertificates), null)
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = OkHttpClient.Builder()
+        .sslSocketFactory(tlsContext.socketFactory, trustAllCertificates)
+        .hostnameVerifier { _, _ -> true }
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
@@ -82,6 +100,9 @@ class LgTvRemote(
     private val seq = AtomicLong(10)
     private var connectJob: Job? = null
 
+    /** Whether the TV accepted the signed manifest on the last connect. */
+    @Volatile private var signedManifest = true
+
     init {
         if (store.ip != null && store.key != null) reconnect()
     }
@@ -98,7 +119,7 @@ class LgTvRemote(
         connectJob = scope.launch {
             try {
                 closeSockets()
-                attach(ip, null, 120_000)
+                attach(ip, null, 180_000)
             } catch (e: TimeoutCancellationException) {
                 closeSockets()
                 _state.update { it.copy(link = LinkState.Error, message = "The TV did not answer in time") }
@@ -133,6 +154,39 @@ class LgTvRemote(
             } catch (e: Exception) {
                 closeSockets()
                 _state.update { it.copy(link = LinkState.Error, message = e.message ?: "Connection failed") }
+            }
+        }
+    }
+
+    /** The TV showed a PIN; the user typed it. */
+    fun submitPin(pin: String) {
+        val code = pin.filter { it.isDigit() }
+        if (code.isEmpty()) return
+        _state.update { it.copy(link = LinkState.Connecting, message = "Checking the PIN…") }
+        scope.launch {
+            try {
+                val response = request(
+                    "ssap://pairing/setPin",
+                    JSONObject().put("pin", code),
+                    timeoutMs = 10_000,
+                )
+                if (response.optString("type") == "error" && _state.value.link != LinkState.Linked) {
+                    _state.update {
+                        it.copy(
+                            link = LinkState.AwaitingPin,
+                            message = response.optString("error").ifBlank { "The TV rejected that PIN" },
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                if (_state.value.link != LinkState.Linked) {
+                    _state.update {
+                        it.copy(
+                            link = LinkState.AwaitingPin,
+                            message = "The TV did not answer — try the PIN again",
+                        )
+                    }
+                }
             }
         }
     }
@@ -190,52 +244,7 @@ class LgTvRemote(
             )
         }
 
-        val signal = CompletableDeferred<String>()
-        pairingSignal = signal
-        val socket = http.newWebSocket(
-            Request.Builder().url("ws://$ip:$port").build(),
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    webSocket.send(registrationMessage(key))
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    handleMessage(webSocket, text)
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (webSocket === mainSocket) {
-                        mainSocket = null
-                        handleSocketGone()
-                    }
-                    if (!signal.isCompleted) {
-                        signal.completeExceptionally(LgTvException(t.message ?: "Connection failed"))
-                    }
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (webSocket === mainSocket) {
-                        mainSocket = null
-                        handleSocketGone()
-                    }
-                    if (!signal.isCompleted) {
-                        signal.completeExceptionally(LgTvException("Connection closed"))
-                    }
-                }
-            },
-        )
-        mainSocket = socket
-
-        val clientKey = try {
-            withTimeout(timeoutMs) { signal.await() }
-        } catch (e: TimeoutCancellationException) {
-            socket.cancel()
-            throw LgTvException("The TV did not answer. Check the IP and that the TV is on.")
-        }
-        if (clientKey.isEmpty()) {
-            socket.cancel()
-            throw LgTvException("The TV rejected the pairing request")
-        }
+        val (socket, clientKey) = connectAndRegister(ip, key, timeoutMs)
 
         store.save(ip, clientKey)
         openPointer()
@@ -256,9 +265,138 @@ class LgTvRemote(
         }
     }
 
-    private fun registrationMessage(clientKey: String?): String {
+    private suspend fun connectAndRegister(ip: String, key: String?, timeoutMs: Long): Pair<WebSocket, String> {
+        val wss = "wss://$ip:$wssPort"
+        val plain = "ws://$ip:$wsPort"
+        val candidates = if (preferWss) listOf(wss, plain) else listOf(plain, wss)
+        var failure: Exception? = null
+        for (url in candidates) {
+            val socket = try {
+                openSocket(url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = e
+                continue
+            }
+            try {
+                val clientKey = register(socket, key, timeoutMs)
+                preferWss = url.startsWith("wss://")
+                return socket to clientKey
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                socket.cancel()
+                if (mainSocket === socket) mainSocket = null
+                throw e
+            }
+        }
+        throw failure ?: LgTvException("Could not reach the TV")
+    }
+
+    private suspend fun openSocket(url: String): WebSocket {
+        val opened = CompletableDeferred<Unit>()
+        val socket = http.newWebSocket(
+            Request.Builder().url(url).build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (!opened.isCompleted) opened.complete(Unit)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handleMessage(webSocket, text)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val reason = t.message ?: "Connection failed"
+                    if (!opened.isCompleted) {
+                        opened.completeExceptionally(LgTvException(reason))
+                    } else if (webSocket === mainSocket) {
+                        mainSocket = null
+                        handleSocketGone()
+                    }
+                    pairingSignal?.let { if (!it.isCompleted) it.completeExceptionally(LgTvException(reason)) }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!opened.isCompleted) {
+                        opened.completeExceptionally(LgTvException("Connection closed"))
+                    } else if (webSocket === mainSocket) {
+                        mainSocket = null
+                        handleSocketGone()
+                    }
+                    pairingSignal?.let { if (!it.isCompleted) it.completeExceptionally(LgTvException("Connection closed")) }
+                }
+            },
+        )
+        mainSocket = socket
+        return try {
+            withTimeout(7_000) { opened.await() }
+            socket
+        } catch (e: TimeoutCancellationException) {
+            socket.cancel()
+            if (mainSocket === socket) mainSocket = null
+            throw LgTvException("Timed out connecting to the TV")
+        } catch (e: Exception) {
+            if (mainSocket === socket) mainSocket = null
+            throw e
+        }
+    }
+
+    /**
+     * Sends the register manifest. The signed one is tried first (needed for WRITE_SETTINGS),
+     * then the unsigned manifest when the TV rejects the legacy certificate.
+     */
+    private suspend fun register(socket: WebSocket, key: String?, timeoutMs: Long): String {
+        var signed = signedManifest
+        var retried = false
+        while (true) {
+            val signal = CompletableDeferred<String>()
+            pairingSignal = signal
+            if (!socket.send(registrationMessage(key, signed))) {
+                throw LgTvException("Not connected to the TV")
+            }
+            try {
+                val clientKey = withTimeout(timeoutMs) { signal.await() }
+                if (clientKey.isEmpty()) throw LgTvException("The TV did not return a client key")
+                signedManifest = signed
+                return clientKey
+            } catch (e: TimeoutCancellationException) {
+                throw LgTvException("Timed out waiting for the TV — enter the PIN on the phone or accept the prompt")
+            } catch (e: LgTvException) {
+                if (!retried && signed) {
+                    retried = true
+                    signed = false
+                    continue
+                }
+                if (signed) signedManifest = true
+                throw e
+            }
+        }
+    }
+
+    private fun registrationMessage(clientKey: String?, signed: Boolean): String {
         val payload = JSONObject(manifestJson)
-        payload.put("pairingType", "PROMPT")
+        if (!signed) {
+            val manifest = payload.optJSONObject("manifest")
+            if (manifest != null) {
+                manifest.remove("signatures")
+                val permissions = sortedSetOf<String>()
+                fun collect(array: JSONArray?) {
+                    if (array == null) return
+                    for (i in 0 until array.length()) {
+                        val value = array.optString(i)
+                        if (value.isNotEmpty()) permissions.add(value)
+                    }
+                }
+                collect(manifest.optJSONArray("permissions"))
+                collect(manifest.optJSONObject("signed")?.optJSONArray("permissions"))
+                manifest.remove("signed")
+                manifest.put("permissions", JSONArray(permissions.toList()))
+                payload.put("manifest", manifest)
+            }
+        }
+        payload.put("pairingType", if (clientKey.isNullOrEmpty()) "PIN" else "PROMPT")
         payload.put("client-key", if (clientKey.isNullOrEmpty()) JSONObject.NULL else clientKey)
         return JSONObject()
             .put("type", "register")
@@ -268,6 +406,7 @@ class LgTvRemote(
     }
 
     private fun handleMessage(webSocket: WebSocket, text: String) {
+        if (webSocket !== mainSocket) return
         val json = try {
             JSONObject(text)
         } catch (_: Exception) {
@@ -281,8 +420,14 @@ class LgTvRemote(
             }
 
             "response" -> {
-                if (json.optJSONObject("payload")?.optString("pairingType") == "PROMPT") {
-                    _state.update {
+                when (json.optJSONObject("payload")?.optString("pairingType")) {
+                    "PIN" -> _state.update {
+                        it.copy(
+                            link = LinkState.AwaitingPin,
+                            message = "Enter the PIN shown on the TV",
+                        )
+                    }
+                    "PROMPT" -> _state.update {
                         it.copy(
                             link = LinkState.AwaitingApproval,
                             message = "Accept the pairing request on your TV",
@@ -295,9 +440,12 @@ class LgTvRemote(
 
             "error" -> {
                 val error = json.optString("error", "The TV returned an error")
-                pairingSignal?.let { if (!it.isCompleted) it.completeExceptionally(LgTvException(error)) }
-                val id = json.optLong("id", -1L)
-                pending.remove(id)?.complete(json)
+                val id = json.opt("id")
+                if (id !is Number) {
+                    pairingSignal?.let { if (!it.isCompleted) it.completeExceptionally(LgTvException(error)) }
+                } else {
+                    pending.remove(id.toLong())?.complete(json)
+                }
             }
         }
     }
@@ -321,7 +469,11 @@ class LgTvRemote(
         ).also { pointerSocket = it }
     }
 
-    private suspend fun request(uri: String, payload: JSONObject? = null): JSONObject {
+    private suspend fun request(
+        uri: String,
+        payload: JSONObject? = null,
+        timeoutMs: Long = 6_000,
+    ): JSONObject {
         val socket = mainSocket ?: throw LgTvException("Not connected to the TV")
         val id = seq.getAndIncrement()
         val answer = CompletableDeferred<JSONObject>()
@@ -336,7 +488,7 @@ class LgTvRemote(
             throw LgTvException("Not connected to the TV")
         }
         return try {
-            withTimeout(6_000) { answer.await() }
+            withTimeout(timeoutMs) { answer.await() }
         } finally {
             pending.remove(id)
         }
@@ -451,8 +603,7 @@ class LgTvRemote(
                         command("ssap://system/turnOff")
                         _state.update { it.copy(powerOn = false) }
                     } else {
-                        request("ssap://system/turnOn")
-                        _state.update { it.copy(powerOn = true) }
+                        wakePowerOn()
                     }
                 } else {
                     val mac = store.mac
@@ -474,7 +625,14 @@ class LgTvRemote(
         }
     }
 
-    private fun command(uri: String) {
+    /** webOS ignores `system/turnOn` on current firmware, the magic packet is what wakes the panel. */
+    private fun wakePowerOn() {
+        store.mac?.let { wakeOnLan(it) }
+        runCatching { command("ssap://system/turnOn") }
+        _state.update { it.copy(powerOn = true) }
+    }
+
+    private fun command(uri: String, payload: JSONObject? = null) {
         val socket = mainSocket ?: throw LgTvException("Not connected to the TV")
         val id = seq.getAndIncrement()
         socket.send(
@@ -482,7 +640,7 @@ class LgTvRemote(
                 .put("id", id)
                 .put("type", "request")
                 .put("uri", if (uri.startsWith("ssap://")) uri else "ssap://$uri")
-                .put("payload", JSONObject())
+                .put("payload", payload ?: JSONObject())
                 .toString()
         )
     }
@@ -493,7 +651,7 @@ class LgTvRemote(
                 if (_state.value.link == LinkState.Linked) return@launch
                 kotlinx.coroutines.delay(2_000)
                 try {
-                    attach(ip, key, 3_000)
+                    attach(ip, key, 4_000)
                     return@launch
                 } catch (_: Exception) {
                     // Keep waiting for the TV to boot.

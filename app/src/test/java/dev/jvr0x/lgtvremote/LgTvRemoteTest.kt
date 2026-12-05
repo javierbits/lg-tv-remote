@@ -14,13 +14,16 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Drives the client against a fake TV that speaks the LG second-screen protocol:
- * register -> PROMPT -> registered(client-key), then pointer socket + command requests.
+ * Drives the client against a fake TV that behaves like current firmware:
+ * the signed manifest is rejected as blacklisted, the unsigned one gets a PIN prompt,
+ * `ssap://pairing/setPin` completes the pairing, then the pointer socket is used.
  */
 class LgTvRemoteTest {
 
@@ -43,14 +46,23 @@ class LgTvRemoteTest {
         }
     }
 
+    private val manifest = """
+        {"forcePairing":false,"manifest":{"appVersion":"1.1","manifestVersion":1,
+        "permissions":["CONTROL_POWER","CONTROL_MOUSE_AND_KEYBOARD"],
+        "signatures":[{"signature":"dGVzdA==","signatureVersion":1}],
+        "signed":{"appId":"com.lge.test","permissions":["WRITE_SETTINGS","CONTROL_POWER"],"vendorId":"com.lge"}}}
+    """.trimIndent()
+
     @Test
-    fun pairsAndSendsRemoteCommands() = runBlocking {
+    fun pairsWithPinAndSendsRemoteCommands() = runBlocking {
         val pointerFrames = CopyOnWriteArrayList<String>()
         val requestedUris = CopyOnWriteArrayList<String>()
         val pointerOpen = CompletableDeferred<Unit>()
         val pointerClosed = CompletableDeferred<Unit>()
         val mainClosed = CompletableDeferred<Unit>()
-        val turnedOff = java.util.concurrent.atomic.AtomicBoolean(false)
+        val signedRejected = AtomicBoolean(false)
+        val unsignedAccepted = AtomicBoolean(false)
+        val pinAccepted = AtomicBoolean(false)
 
         val server = MockWebServer()
 
@@ -86,14 +98,26 @@ class LgTvRemoteTest {
                 when (message.optString("type")) {
                     "register" -> {
                         val payload = message.getJSONObject("payload")
-                        assertEquals("PROMPT", payload.getString("pairingType"))
+                        val manifest = payload.getJSONObject("manifest")
                         assertTrue(payload.isNull("client-key"))
-                        webSocket.send(
-                            """{"type":"response","id":"register_0","payload":{"pairingType":"PROMPT"}}"""
-                        )
-                        webSocket.send(
-                            """{"type":"registered","id":"register_0","payload":{"client-key":"client-key-123"}}"""
-                        )
+                        if (manifest.has("signatures")) {
+                            signedRejected.set(true)
+                            webSocket.send(
+                                """{"type":"error","id":"register_0","error":"403 Pairing rejected: blacklisted certificate detected","payload":{}}"""
+                            )
+                        } else {
+                            // Older firmware rejects the unsigned manifest; this one needs it.
+                            unsignedAccepted.set(true)
+                            assertFalse(manifest.has("signed"))
+                            assertEquals("PIN", payload.getString("pairingType"))
+                            val permissions = manifest.getJSONArray("permissions")
+                            val names = (0 until permissions.length()).map { permissions.getString(it) }
+                            assertTrue(names.contains("WRITE_SETTINGS"))
+                            assertTrue(names.contains("CONTROL_MOUSE_AND_KEYBOARD"))
+                            webSocket.send(
+                                """{"type":"response","id":"register_0","payload":{"pairingType":"PIN","returnValue":true}}"""
+                            )
+                        }
                     }
 
                     "request" -> {
@@ -101,6 +125,17 @@ class LgTvRemoteTest {
                         val uri = message.getString("uri")
                         requestedUris += uri
                         val payload = when (uri) {
+                            "ssap://pairing/setPin" -> {
+                                if (message.getJSONObject("payload").getString("pin") == "4242") {
+                                    pinAccepted.set(true)
+                                    webSocket.send(
+                                        """{"type":"registered","id":"register_0","payload":{"client-key":"client-key-123"}}"""
+                                    )
+                                    null
+                                } else {
+                                    """{"type":"error","id":$id,"error":"invalid pin","payload":{}}"""
+                                }
+                            }
                             "ssap://com.webos.service.networkinput/getPointerInputSocket" ->
                                 """{"returnValue":true,"socketPath":"ws://${server.hostName}:${server.port}/pointer"}"""
                             "ssap://system/getSystemInfo" ->
@@ -109,13 +144,12 @@ class LgTvRemoteTest {
                                 """{"returnValue":true,"wired":{"macAddress":"AA:BB:CC:DD:EE:FF"}}"""
                             "ssap://com.webos.service.tvpower/power/getPowerState" ->
                                 """{"returnValue":true,"state":"Active"}"""
-                            "ssap://system/turnOff" -> {
-                                turnedOff.set(true)
-                                """{"returnValue":true}"""
-                            }
+                            "ssap://system/turnOff" -> """{"returnValue":true}"""
                             else -> """{"returnValue":true}"""
                         }
-                        webSocket.send("""{"type":"response","id":$id,"payload":$payload}""")
+                        if (payload != null) {
+                            webSocket.send("""{"type":"response","id":$id,"payload":$payload}""")
+                        }
                     }
                 }
             }
@@ -134,15 +168,25 @@ class LgTvRemoteTest {
         val store = MemoryStore()
         val client = LgTvRemote(
             store = store,
-            manifestJson = """{"forcePairing":false,"manifest":{"appVersion":"1.1","manifestVersion":1}}""",
-            port = server.port,
+            manifestJson = manifest,
+            wsPort = server.port,
+            wssPort = server.port,
+            preferWss = false,
         )
 
         try {
             client.pair(server.hostName)
             withTimeout(15_000) {
+                client.state.first { it.link == LinkState.AwaitingPin }
+            }
+            assertTrue(signedRejected.get())
+            assertTrue(unsignedAccepted.get())
+
+            client.submitPin("4242")
+            withTimeout(15_000) {
                 client.state.first { it.link == LinkState.Linked }
             }
+            assertTrue(pinAccepted.get())
             assertEquals("client-key-123", store.key)
             assertEquals(server.hostName, store.ip)
             assertEquals("OLED55C1", store.name)
@@ -168,9 +212,8 @@ class LgTvRemoteTest {
 
             client.togglePower()
             withTimeout(5_000) {
-                while (!turnedOff.get()) delay(20)
+                while (!requestedUris.contains("ssap://system/turnOff")) delay(20)
             }
-            assertTrue(requestedUris.contains("ssap://system/turnOff"))
         } finally {
             client.shutdown()
             runCatching { withTimeout(5_000) { mainClosed.await() } }
